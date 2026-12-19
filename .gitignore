@@ -1,21 +1,17 @@
-# Binaries & build artifacts
-/fomigo
-/fomigo.exe
-/.mygo/
+# Builds
 /dist/
-/build/
-*.exe
-*.dll
-*.so
-*.dylib
-*.test
-*.out
-
-# Portable external engines (optional local drop-in)
-/bin/
-
-# OS & editor files
+/formigo
+/formigo.exe
+.mygo/
+.work/
+mygo_windows_*.syso
 .DS_Store
-Thumbs.db
-.idea/
-.vscode/
+
+# FFmpeg is fetched, not tracked: tools/fetch-ffmpeg.sh
+/resources/*/bin/
+
+# Native apps' builds and the screenshots of their checks
+/android/dist/
+/ios/dist/
+/ios/build/
+/ios/screenshots/

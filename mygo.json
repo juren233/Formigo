@@ -1,18 +1,25 @@
 {
-  "name": "Fomigo",
-  "slug": "fomigo",
-  "identifier": "com.fomigo.converter",
-  "version": "0.1.0",
-  "icon": "resources/icon.png",
+  "name": "Formigo",
+  "slug": "formigo",
+  "identifier": "dev.formigo.app",
+  "version": "0.5.0",
+  "copyright": "© 2026 Formigo",
+  "out": "dist",
+  "updates": {
+    "publicKey": "FmhsJFTEscPyaFu4xoQb3oK4QT12sRXA3Lv7XxtdyBk=",
+    "github": "juren233/Formigo"
+  },
   "linux": {
+    "comment": "Convert pictures, sound, data and documents on your computer",
+    "categories": [
+      "Utility",
+      "Graphics",
+      "AudioVideo"
+    ],
     "webview": false
   },
-  "android": {
-    "minSdk": 26,
-    "splash": "#EAF4FF",
-    "adaptiveIcon": {
-      "foreground": "resources/icon-foreground.png",
-      "background": "#EAF4FF"
-    }
+  "macos": {
+    "minimumSystemVersion": "12.0",
+    "icon": "design/AppIcon.icon"
   }
 }

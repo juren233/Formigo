@@ -1,91 +1,110 @@
-# Fomigo
+<p align="center">
+  <img src="docs/hero.png" width="200" alt="Formigo">
+</p>
 
-全平台本地离线文件格式转换工具，采用 **Go** 语言与 **[MyGo](https://github.com/egoist/mygo)** 原生 GPU UI 框架构建（纯 Go、零 CGO、无 WebView，单二进制跨平台运行）。
+<h1 align="center">Formigo</h1>
 
-## 架构特点
+<p align="center">
+  把文件丢给小地鼠：在本机完成图片、视频、音频、文档、数据等格式互转<br>
+  <i>文件不上传，转换都在你的设备上完成。</i>
+</p>
 
-- **MyGo 原生 GPU 界面**：基于 `github.com/egoist/mygo/ui` 直接在 Metal (macOS)、Direct3D 11 (Windows)、OpenGL (Linux) 上绘制界面，秒开低内存，支持系统文件拖拽、深浅色外观、中英双语实时切换。
-- **双层转换引擎调度**：
-  1. **纯 Go 内置引擎 (`builtin`)**：零外部依赖开箱即用，支持常见图片/矢量 SVG/多尺寸 ICO、PDF 合并/拆分/AES-256 加解密/内嵌图提取/图文提取、Excel (`XLSX`) 与结构化数据 (`CSV/TSV/JSON/YAML/TOML/XML`)、办公与电子书 (`DOCX/EPUB/Markdown/HTML/TXT`)、字幕 (`SRT/VTT/ASS`) 以及归档 (`ZIP/TAR/TAR.GZ`)。
-  2. **可选外部工具增强**：自动探测系统或便携 `bin/` 目录下的 **FFmpeg**（实时解析转码进度百分比）、**LibreOffice**（独立临时 Profile 并发安全转换 Office/WPS/PPT/PDF）、**Pandoc**、**Poppler (`pdftoppm`)**、**macOS `sips`** 与 **Tesseract OCR**。
-- **工程安全保障**：
-  - **原子交付与魔数校验**：所有转换先写入独立会话暂存目录，校验文件头签名与非空完整性后再原子落盘，退出自动清理残留。
-  - **防覆盖保护与偏好记忆**：默认采用 `file (1).ext` 自动递增命名防止误覆盖源文件；按源扩展名自动记住上次选择的目标格式。
-  - **并发任务池与随时取消**：支持多 Worker 并行队列、单任务/全队列即时取消 (`context.Context`)，以及多图转 PDF / PDF 合并 / 多文件打包的自由排序合并工坊。
-- **桌面 GUI + 无头 CLI 双模式**：同一个二进制既可双击启动桌面界面，也可在终端或自动化脚本中直接执行批量转换与 JSON 输出。
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-5cb9f7" alt="平台">
+  <img src="https://img.shields.io/badge/formats-80%2B-3ccf9e" alt="格式">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-ff9447" alt="许可证">
+  <img src="https://img.shields.io/github/v/release/juren233/Formigo?color=1a1b1f" alt="版本">
+</p>
 
----
+<p align="center">
+  <img src="docs/screenshots/desktop-hero-dark.png" width="860" alt="Formigo 桌面端首页：小地鼠抱着文件，周围环绕着各种格式的文件">
+</p>
 
-## 支持格式一览
+## 下载
 
-| 类别 | 输入格式 | 输出格式 | 驱动引擎 |
-|---|---|---|---|
-| **图片与图标** | `png`, `jpg`, `webp`, `gif`, `bmp`, `tiff`, `ico`, `svg` (`heic`, `avif`, `tga` 需 sips/FFmpeg) | `png`, `jpg`, `webp`, `bmp`, `tiff`, `gif`, `ico` (16–256 多尺寸), `pdf`, `mp4`, `webm`, `txt/md` (OCR) | 内置纯 Go + 可选 FFmpeg / sips / Tesseract |
-| **PDF 文档** | `pdf` | `txt`, `md`, `html`, `png`, `jpg`, 按页拆分 (`zip`), AES-256 加密/解密 (`pdf`), 提取内嵌原图 (`zip`), 多文件合并 | 内置纯 Go (`pdfcpu` + CMap 解析) + Poppler/sips |
-| **文字与办公** | `md`, `txt`, `html`, `docx` (`doc`, `odt`, `rtf`, `wps`, `pptx` 需 LibreOffice/Pandoc) | `docx`, `epub`, `pdf`, `html`, `md`, `txt` | 内置纯 Go + 可选 LibreOffice / Pandoc |
-| **电子书** | `epub` | `md`, `txt`, `html`, `docx`, `pdf` | 内置纯 Go (EPUB 3.0) + 可选 LibreOffice |
-| **电子表格** | `xlsx`, `xlsm`, `csv`, `tsv` (`xls`, `ods`, `et` 需 LibreOffice) | `xlsx`, `csv` (含 UTF-8 BOM), `tsv`, `json`, `yaml`, `md`, `html`, `pdf` | 内置纯 Go (`excelize` + GB18030 自动识别) |
-| **结构化数据** | `json`, `yaml`, `toml`, `xml` | `json`, `yaml`, `toml`, `xml`, `csv`, `xlsx`, `md`, `html` | 内置纯 Go |
-| **字幕文件** | `srt`, `vtt`, `ass`, `ssa` | `srt`, `vtt`, `ass`, `txt`, `json` | 内置纯 Go |
-| **音频媒体** | `mp3`, `wav`, `flac`, `m4a`, `aac`, `ogg`, `opus`, `wma`, `aiff` | `mp3`, `wav`, `flac`, `m4a`, `aac`, `ogg`, `opus`, `wma` | FFmpeg |
-| **视频媒体** | `mp4`, `mkv`, `mov`, `webm`, `avi`, `flv`, `wmv`, `m4v`, `ts` | `mp4` (H.264/H.265/AV1), `mkv`, `mov`, `webm`, `avi`, `gif` (调色板优化), 以及提取音频格式 | FFmpeg |
-| **压缩归档** | `zip`, `tar`, `tar.gz` (含 Zip-Slip 路径穿越防护) | `zip`, `tar`, `tar.gz`, `pdf` (压缩包内图片自动合并 PDF) | 内置纯 Go |
+到 [Releases](https://github.com/juren233/Formigo/releases/latest) 下载对应设备的安装包：
 
----
+| 平台 | 安装包 |
+| --- | --- |
+| macOS（Apple 芯片与 Intel 通用） | DMG |
+| Windows x64 | 安装版 EXE / 免安装 ZIP |
+| Linux x64 | DEB / RPM / tar.gz |
+| Android 9 及以上 | APK |
+| iOS 17 及以上 | 未签名 IPA（需自行签名） |
 
-## 快速开始
+## 功能
 
-### 启动桌面原生界面
+### 格式
 
-```bash
-go run .
-# 或编译可执行文件后运行
-go build -o fomigo .
-./fomigo
+| 类型 | 格式 |
+| --- | --- |
+| 图片 | PNG、JPG、WebP、AVIF、HEIC、GIF、BMP、TIFF、ICO、ICNS、TGA、QOI、PPM、SVG（读取）、JPEG XL |
+| 视频 | MP4、MOV、MKV、WebM、AVI、WMV、FLV、M4V、TS、3GP、MPG、OGV，也能导出 GIF、截图或提取音轨 |
+| 音频 | MP3、M4A、AAC、WAV、FLAC、OGG、Opus、AIFF、WMA、AMR、APE、WavPack、CAF、AC3、MKA |
+| 文档 | PDF（转图片、提取文字）、DOCX、Markdown、HTML、TXT、EPUB、RTF；装有 LibreOffice 时另支持 DOC、ODT、PPT、PPTX、ODP、XLS、ODS |
+| 数据 | JSON、JSON Lines、YAML、TOML、XML、CSV、TSV、XLSX、Plist |
+| 字幕 | SRT、VTT、ASS、LRC |
+| 压缩包 | ZIP、7Z、RAR、TAR、TAR.GZ、TAR.BZ2、TAR.XZ、GZ 解压，文件夹打包为 ZIP、TAR、TAR.GZ |
+| 字体 | TTF、OTF、WOFF、WOFF2 |
+
+上表是桌面端的格式；Android 与 iOS 由各自的原生引擎转换，支持的格式以应用内显示为准。
+
+### 桌面端
+
+- 拖进窗口或点「选择文件」，自动识别类型并分组；每组选目标格式，或用「全部转为」一次设好整批
+- 一步转不了时自动规划多步路线，比如 HEIC → PNG → WebP
+- 内置 FFmpeg 处理视频和音频，内置 PDFium 处理 PDF，无需另装
+- 画质、尺寸、位深、缩进等选项按目标格式出现，只显示有用的
+- 右键转换好的文件：在访达 / 资源管理器中显示、直接打开、定位原文件
+- 输出到原文件夹或指定文件夹，可加文件名后缀；完成后发通知
+
+### 移动端
+
+- Android：Kotlin + Jetpack Compose，液态玻璃底栏（基于 [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)），指示器可拖动
+- iOS：SwiftUI 原生应用
+- 从相册或文件导入，转换后分享；点地鼠和导入按钮带震动反馈
+
+### 外观
+
+- 四套主题：中性黑白（默认）、薄荷、暖橘、地鼠天蓝；主题不只换按钮颜色，页面底色、卡片、描边、投影和文字都跟着染色
+- 浅色、深色和 OLED 纯黑模式
+- 会动的小地鼠：文件绕着它转，点一下它会跳；动画可在设置里调成「安静」或关闭
+
+## 截图
+
+<p align="center">
+  <img src="docs/screenshots/desktop-queue-light.png" width="49%" alt="桌面端浅色：按类型分组的文件和右侧的格式选择">
+  <img src="docs/screenshots/desktop-settings-dark.png" width="49%" alt="桌面端深色设置页">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/android-home.png" width="19%" alt="Android 首页，深色">
+  <img src="docs/screenshots/android-light.png" width="19%" alt="Android 首页，浅色">
+  <img src="docs/screenshots/ios-home.png" width="19%" alt="iOS 首页，中性黑白主题">
+  <img src="docs/screenshots/ios-orange.png" width="19%" alt="iOS 首页，暖橘主题">
+  <img src="docs/screenshots/ios-settings.png" width="19%" alt="iOS 设置页">
+</p>
+
+## 从源码构建
+
+桌面端基于 [MyGo](https://github.com/egoist/mygo) 框架（Go）：
+
+```sh
+tools/fetch-ffmpeg.sh            # 下载要打包的 FFmpeg（也可只下某个系统的：darwin / windows / linux）
+go test ./...
+go tool mygo build               # 产物在 dist/
 ```
 
-### 命令行 (CLI) 模式
+Android（JDK 17+、Android SDK）：
 
-```bash
-# 查看当前机器就绪的内置与外部引擎
-./fomigo engines
-
-# 查看当前激活的完整格式转换矩阵（支持 --json）
-./fomigo capabilities
-./fomigo capabilities --json
-
-# 查询特定文件或扩展名可转换的目标格式
-./fomigo targets example.pdf
-
-# 单个或批量转换
-./fomigo convert logo.svg --to ico -o app.ico
-./fomigo convert a.png b.png --to webp --quality 88 --output-dir ./out
-./fomigo convert video.mov --to mp4 --video-codec h265 --audio-bitrate 192k
-
-# PDF 拆分 / AES-256 加密 / 解密 / 合并 / 多图合成 PDF
-./fomigo convert doc.pdf --pdf-op split --split-span 2 -d ./out
-./fomigo convert doc.pdf --pdf-op encrypt --password "your-secret" -o encrypted.pdf
-./fomigo images-to-pdf page1.png page2.jpg -o album.pdf
-./fomigo merge-pdfs part1.pdf part2.pdf -o full.pdf
+```sh
+cd android && ./gradlew assembleRelease
 ```
 
-### 全平台零 CGO 交叉编译
+iOS（Xcode）：打开 `ios/Formigo.xcodeproj` 构建；工程由 `ios/project.yml`（XcodeGen）描述。
 
-由于无需 CGO，可在任意一台开发机上直接交叉编译全平台二进制：
+推送 `v*` 标签后，[GitHub Actions](.github/workflows/release.yml) 会构建全部平台并发布到 Releases，更新日志取自 [CHANGELOG.md](CHANGELOG.md)。
 
-```bash
-# macOS (Apple Silicon & Intel)
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o dist/fomigo-darwin-arm64 .
-CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o dist/fomigo-darwin-amd64 .
+## 许可证
 
-# Windows x64 (隐藏控制台窗口标志 -H=windowsgui 可选用于纯桌面发布)
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dist/fomigo-windows-amd64.exe .
-
-# Linux x64 / arm64
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/fomigo-linux-amd64 .
-```
-
-### 便携引擎目录（可选）
-
-可将外部工具放置在可执行文件同级的 `bin/` 目录（如 `bin/ffmpeg`、`bin/pandoc`、`bin/pdftoppm`、`bin/tesseract`），或在应用「偏好设置」页面指定自定义路径，Fomigo 会自动探测并激活对应高阶转换通道。
-# Formigo
+Formigo 以 [GPL-3.0](LICENSE) 发布。桌面端附带的 FFmpeg 是独立程序，许可证见 [resources/licenses](resources/licenses)。
