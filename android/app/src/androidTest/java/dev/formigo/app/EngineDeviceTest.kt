@@ -31,6 +31,37 @@ class EngineDeviceTest {
     private val engine = Engine(context)
 
     @Test
+    fun imageLimitsAndOrderedPages() = runBlocking {
+        val dir = File(context.cacheDir, "image-limit-test").apply { deleteRecursively(); mkdirs() }
+        val src = File(dir, "source.png")
+        val bitmap = android.graphics.Bitmap.createBitmap(320, 200, android.graphics.Bitmap.Config.ARGB_8888)
+        val random = java.util.Random(17)
+        bitmap.setPixels(IntArray(320 * 200) { random.nextInt() or 0xff000000.toInt() }, 0, 320, 0, 0, 320, 200)
+        src.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val original = src.readBytes()
+        val source = Formats.detect(src.name, Build.VERSION.SDK_INT)!!
+        for (id in listOf("jpg", "webp")) {
+            var prompts = 0
+            val job = Job(src, source, id, Options(), dir, "test", 5000) { prompts++; true }
+            val file = engine.convert(job) {}.files.single()
+            assertTrue(file.length() in 1L..5000L && prompts == 1)
+            assertTrue(BitmapFactory.decodeFile(file.path).width < 320)
+            val same = job.copy(src = file, source = Formats.detect(file.name, Build.VERSION.SDK_INT)!!)
+            assertTrue(engine.convert(same) {}.already)
+        }
+        val pdf = engine.mergePages(listOf(src to 1, src to 0), dir)
+        android.os.ParcelFileDescriptor.open(pdf, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            android.graphics.pdf.PdfRenderer(fd).use { doc ->
+                assertTrue(doc.pageCount == 2)
+                doc.openPage(0).use { assertTrue(it.width < it.height) }
+                doc.openPage(1).use { assertTrue(it.width > it.height) }
+            }
+        }
+        assertTrue(src.readBytes().contentEquals(original))
+    }
+
+    @Test
     fun everySourceToEveryTarget() {
         val dir = File(context.cacheDir, "engine-test").apply { deleteRecursively(); mkdirs() }
         val assets = instrumentation.context.assets

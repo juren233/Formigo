@@ -131,6 +131,7 @@ fun FormigoApp(model: AppModel) {
 
         FreshSheet(model)
         OptionsSheet(model)
+        ImageDialogs(model)
         UpdateSheet(model)
     }
 }
@@ -296,6 +297,6 @@ private fun RunningCapsule(model: AppModel, backdrop: LayerBackdrop) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text("正在转换 $doneN / $total", color = p.ink, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+        Text(if (model.runIds.isEmpty()) "正在合并图片…" else "正在转换 $doneN / $total", color = p.ink, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
     }
 }

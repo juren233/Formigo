@@ -20,6 +20,9 @@ func (a *formigo) panel(c *ui.Context, p palette, compact bool) {
 			a.formats(c, p, k)
 		})
 	}
+	if a.count(convert.Image) > 0 {
+		a.imageTools(c, p)
+	}
 	a.settings(c, p, kinds)
 	a.destination(c, p)
 }
@@ -74,7 +77,7 @@ func (a *formigo) formatPicker(c *ui.Context, p palette, k convert.Kind, where s
 }
 
 // choices says which options the formats the files go to have.
-type choices struct{ lossy, webp, resizable, sound, indent bool }
+type choices struct{ lossy, webp, resizable, sound, indent, limit, otherQuality bool }
 
 func (o choices) any() bool { return o.lossy || o.resizable || o.sound || o.indent }
 
@@ -84,6 +87,11 @@ func (a *formigo) choices(kinds ...convert.Kind) choices {
 	for _, k := range kinds {
 		for _, id := range a.targetsOf(k) {
 			t, _ := convert.Lookup(id)
+			if canLimit(k, id) {
+				o.limit = true
+			} else if t.Kind == convert.Video || id == "jpg" || id == "webp" || id == "avif" || id == "jxl" || (id == "pdf" && k == convert.Image) {
+				o.otherQuality = true
+			}
 			switch {
 			case t.Kind == convert.Video:
 				o.lossy, o.resizable = true, true
@@ -166,10 +174,36 @@ func (a *formigo) settings(c *ui.Context, p palette, kinds []convert.Kind) {
 		card := ui.Column(c.Key("card")).Radius(16).Background(p.surface).Border(1.5, p.line).Padding(4, 14).
 			Dividers(1, p.line).Gap(1)
 		card.Children(func() {
-			if lossy {
+			if o.limit {
+				setting(c, "limit", fold, func() {
+					ui.Row(c).Gap(8).Children(func() {
+						ui.Text(c, "限制图片大小").FontSize(12.5).TextColor(p.ink).Grow(1)
+						ui.Switch(c, &a.limitSize).Label("启用图片大小上限").Disabled(a.running)
+					})
+				})
+				if a.limitSize {
+					setting(c, "limitKB", fold, func() {
+						ui.Row(c).Gap(8).Children(func() {
+							ui.Text(c, "每张上限").FontSize(12.5).TextColor(p.ink).Grow(1)
+							ui.TextInput(c.Key("kb"), &a.limitKB).Label("每张上限").Width(90).Disabled(a.running)
+							ui.Text(c, "KB").FontSize(12).TextColor(p.muted)
+						})
+					})
+					hint, ink := "JPG / WebP 自动调画质，缩小前先询问", p.muted
+					if parseKB(a.limitKB) < 0 {
+						hint, ink = "请输入 1 至 1000000 的整数", p.bad
+					}
+					ui.Text(c, hint).FontSize(11.5).TextColor(ink).Padding(6, 0)
+				}
+			}
+			if lossy && (!o.limit || !a.limitSize || o.otherQuality) {
 				setting(c, "quality", fold, func() {
 					ui.Row(c).Gap(10).Children(func() {
-						ui.Text(c, "画质").FontSize(12.5).TextColor(p.ink).Width(52)
+						title := "画质"
+						if o.limit && a.limitSize {
+							title = "其他画质"
+						}
+						ui.Text(c, title).FontSize(12.5).TextColor(p.ink).Width(52)
 						ui.Slider(c, &a.quality, 10, 100).Label("画质").Grow(1)
 						label := fmt.Sprintf("%.0f", a.quality)
 						if a.quality >= 100 && o.webp {
@@ -305,7 +339,7 @@ func (a *formigo) actionBar(c *ui.Context, p palette, compact bool) {
 			} else {
 				go_ = ui.PrimaryButton(c.Key("go"), "")
 			}
-			go_.Grow(1).Height(46).Radius(14).Gap(8).Label(label)
+			go_.Disabled(!a.running && a.sizeLimit() < 0).Grow(1).Height(46).Radius(14).Gap(8).Label(label)
 			pressable(go_, p, 4)
 			ink := p.accentInk
 			if a.running {

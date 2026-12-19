@@ -358,6 +358,7 @@ func (a *formigo) convertSettings(c *ui.Context, p palette) {
 			a.formatRow(c, p, k, k.String())
 		}
 	})
+	a.presetManager(c, p)
 	group(c, p, "速度", func() {
 		labels := make([]string, 8)
 		for i := range labels {

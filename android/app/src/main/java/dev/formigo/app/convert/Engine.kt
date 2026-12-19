@@ -1,5 +1,6 @@
 package dev.formigo.app.convert
 
+import kotlinx.coroutines.currentCoroutineContext
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -61,6 +62,8 @@ data class Job(
     val outDir: File,
     /** The name written, without its extension, the suffix already in it. */
     val baseName: String,
+    val byteLimit: Long = 0,
+    val askResize: suspend (Long) -> Boolean = { false },
 )
 
 /** Converts files on this device, with Android's own decoders and encoders. */
@@ -68,7 +71,12 @@ class Engine(private val context: Context) {
 
     suspend fun convert(job: Job, progress: (Float) -> Unit): Result {
         val to = Formats.format(job.target) ?: throw ConvertException("未知的目标格式")
-        if (job.target == job.source.same) return Result(listOf(job.src), already = true)
+        if (job.target == job.source.same) {
+            val compress = job.source.kind == Kind.IMAGE && job.byteLimit > 0 && job.target in listOf("jpg", "webp")
+            if (!compress || (job.options.scale == 0 && job.src.length() in 1..job.byteLimit)) {
+                return Result(listOf(job.src), already = true)
+            }
+        }
         job.outDir.mkdirs()
         return when {
             job.target == "zip" -> withContext(Dispatchers.IO) {
@@ -132,10 +140,15 @@ class Engine(private val context: Context) {
         return out
     }
 
-    private fun image(job: Job): File {
+    private suspend fun image(job: Job): File {
         val o = job.options
         val to = Formats.format(job.target)!!
         val bmp = decode(job.src, o.scaleFactor)
+        if (job.byteLimit > 0 && job.target in listOf("jpg", "webp")) {
+            val data = limited(job, if (job.target == "jpg") flattened(bmp) else bmp)
+            currentCoroutineContext().ensureActive()
+            return unique(job.outDir, job.baseName, to.ext).also { it.writeBytes(data) }
+        }
         val out = unique(job.outDir, job.baseName, to.ext)
         out.outputStream().buffered().use { s ->
             when (job.target) {
@@ -183,6 +196,80 @@ class Engine(private val context: Context) {
             }
         }
         return out
+    }
+
+    private suspend fun limited(job: Job, original: Bitmap): ByteArray {
+        var bitmap = original
+        var asked = false
+        while (true) {
+            suspend fun encode(q: Int): ByteArray {
+                currentCoroutineContext().ensureActive()
+                @Suppress("DEPRECATION")
+                val format = when {
+                    job.target == "jpg" -> Bitmap.CompressFormat.JPEG
+                    Build.VERSION.SDK_INT < 30 -> Bitmap.CompressFormat.WEBP
+                    q == 100 -> Bitmap.CompressFormat.WEBP_LOSSLESS
+                    else -> Bitmap.CompressFormat.WEBP_LOSSY
+                }
+                val stream = ByteArrayOutputStream()
+                if (!bitmap.compress(format, q, stream)) throw ConvertException("图片编码失败")
+                return stream.toByteArray()
+            }
+            var best = encode(45)
+            if (best.size <= job.byteLimit) {
+                var low = 46
+                var high = 100
+                if (job.target == "webp") {
+                    val lossless = encode(100)
+                    if (lossless.size <= job.byteLimit) return lossless
+                    high = 99
+                }
+                while (low <= high) {
+                    val q = (low + high) / 2
+                    val trial = encode(q)
+                    if (trial.size <= job.byteLimit) { best = trial; low = q + 1 } else high = q - 1
+                }
+                return best
+            }
+            if (bitmap.width == 1 && bitmap.height == 1) throw ConvertException("上限太小")
+            if (!asked && !job.askResize(best.size.toLong())) throw ConvertException("已跳过：未缩小图片")
+            asked = true
+            val ratio = minOf(0.9, 0.95 * kotlin.math.sqrt(job.byteLimit.toDouble() / best.size))
+            val scale = ratio * maxOf(bitmap.width, bitmap.height) / maxOf(original.width, original.height)
+            val next = Bitmap.createScaledBitmap(original, maxOf(1, (original.width * scale).toInt()),
+                maxOf(1, (original.height * scale).toInt()), true)
+            if (bitmap !== original) bitmap.recycle()
+            bitmap = next
+        }
+    }
+
+    suspend fun mergePages(pages: List<Pair<File, Int>>, dir: File): File = withContext(Dispatchers.Default) {
+        require(pages.isNotEmpty())
+        dir.mkdirs()
+        val out = unique(dir, "合并图片", "pdf")
+        val doc = PdfDocument()
+        try {
+            pages.forEachIndexed { index, (src, turns) ->
+                ensureActive()
+                val bitmap = decode(src, 1f)
+                val landscape = turns % 2 != 0
+                val w = (if (landscape) bitmap.height else bitmap.width) / 2
+                val h = (if (landscape) bitmap.width else bitmap.height) / 2
+                val page = doc.startPage(PdfDocument.PageInfo.Builder(maxOf(1,w), maxOf(1,h), index+1).create())
+                try {
+                    page.canvas.apply {
+                        drawColor(Color.WHITE)
+                        translate(width / 2f, height / 2f)
+                        rotate(90f * turns)
+                        scale(0.5f, 0.5f)
+                        drawBitmap(bitmap, -bitmap.width/2f, -bitmap.height/2f, Paint(Paint.FILTER_BITMAP_FLAG))
+                    }
+                } finally { doc.finishPage(page); bitmap.recycle() }
+            }
+            ensureActive()
+            out.outputStream().use { doc.writeTo(it) }
+        } finally { doc.close() }
+        out
     }
 
     // PDF.

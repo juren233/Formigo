@@ -1,3 +1,4 @@
+import libwebp
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -7,6 +8,83 @@ import ZIPFoundation
 
 /// Pictures through ImageIO, and PDFs through PDFKit.
 enum ImageEngine {
+    struct NeedsResize: Error { let bytes: Int }
+
+    private static func webP(_ image: CGImage, quality: Int) throws -> Data {
+        let w = image.width, h = image.height
+        let stride = w * 4
+        guard w <= 16383, h <= 16383,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: stride,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let raw = ctx.data else { throw ConvertError.failed("图片尺寸过大，无法输出 WebP") }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixels = raw.assumingMemoryBound(to: UInt8.self)
+        for i in Swift.stride(from: 0, to: stride * h, by: 4) {
+            let alpha = Int(pixels[i+3])
+            if alpha > 0 && alpha < 255 {
+                for j in i..<i+3 { pixels[j] = UInt8(clamping: (Int(pixels[j])*255 + alpha/2)/alpha) }
+            }
+        }
+        var data: UnsafeMutablePointer<UInt8>?
+        let size = quality == 100
+            ? WebPEncodeLosslessRGBA(pixels, Int32(w), Int32(h), Int32(stride), &data)
+            : WebPEncodeRGBA(pixels, Int32(w), Int32(h), Int32(stride), Float(quality), &data)
+        guard size > 0, let data else { throw ConvertError.failed("WebP 编码失败") }
+        defer { WebPFree(data) }
+        return Data(bytes: data, count: size)
+    }
+
+    private static func limited(_ src: CGImageSource, index: Int, id: String, options: ConvertOptions) throws -> Data {
+        var scale = options.scale
+        while true {
+            try Task.checkCancellation()
+            guard let image = render(src, index: index, scale: scale) else { throw ConvertError.unreadable }
+            let picture = id == "jpg" ? flattened(image) : image
+            func encode(_ q: Int) throws -> Data {
+                try Task.checkCancellation()
+                if id == "webp" { return try webP(picture, quality: q) }
+                guard let data = UIImage(cgImage: picture).jpegData(compressionQuality: CGFloat(q)/100)
+                else { throw ConvertError.failed("JPG 编码失败") }
+                return data
+            }
+            var best = try encode(45)
+            if best.count <= options.byteLimit {
+                var low = 46, high = 100
+                if id == "webp" {
+                    let lossless = try encode(100)
+                    if lossless.count <= options.byteLimit { return lossless }
+                    high = 99
+                }
+                while low <= high {
+                    let mid = (low + high) / 2
+                    let data = try encode(mid)
+                    if data.count <= options.byteLimit { best = data; low = mid + 1 } else { high = mid - 1 }
+                }
+                return best
+            }
+            guard options.allowResize else { throw NeedsResize(bytes: best.count) }
+            guard max(image.width, image.height) > 1 else { throw ConvertError.failed("上限太小") }
+            scale *= min(0.9, 0.95 * sqrt(Double(options.byteLimit) / Double(best.count)))
+        }
+    }
+
+    static func merge(_ pages: [(URL, Int)], into out: URL) async throws {
+        let pdf = PDFDocument()
+        for (url, turns) in pages {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let image = render(src, index: largestIndex(src), scale: 1),
+                      let page = PDFPage(image: UIImage(cgImage: flattened(image), scale: 2, orientation: .up))
+                else { throw ConvertError.unreadable }
+                page.rotation = turns * 90
+                pdf.insert(page, at: pdf.pageCount)
+            }
+        }
+        guard pdf.pageCount > 0, pdf.write(to: out) else { throw ConvertError.failed("写入 PDF 失败") }
+    }
+
     static func convert(_ input: URL, to id: String, options: ConvertOptions, to out: URL) throws {
         guard let src = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(src) > 0 else {
             throw ConvertError.unreadable
@@ -23,10 +101,17 @@ enum ImageEngine {
         }
 
         let index = largestIndex(src)
+        if options.byteLimit > 0 && ["jpg", "webp"].contains(id) {
+            try limited(src, index: index, id: id, options: options).write(to: out, options: .atomic)
+            return
+        }
         guard var image = render(src, index: index, scale: id == "ico" || id == "icns" ? 1 : options.scale) else {
             throw ConvertError.unreadable
         }
         switch id {
+        case "webp":
+            try webP(image, quality: Int((100 * options.quality).rounded())).write(to: out, options: .atomic)
+            return
         case "ico":
             // ImageIO writes icons only of the standard sizes: the smallest that
             // holds the picture, 256 at most.
@@ -169,6 +254,7 @@ enum ImageEngine {
         try? FileManager.default.removeItem(at: zipURL)
         let archive = try Archive(url: zipURL, accessMode: .create)
         for i in 0..<doc.pageCount {
+            try Task.checkCancellation()
             guard let d = page(i) else { continue }
             try archive.addEntry(with: "\(baseName)-\(i + 1).\(id)", type: .file, uncompressedSize: Int64(d.count),
                                  compressionMethod: .none) { pos, size in

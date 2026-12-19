@@ -285,6 +285,7 @@ func DefaultTarget(k Kind) string {
 
 // Options tune the conversion. The zero value is sensible for every kind.
 type Options struct {
+	ImageLimit *ImageLimit
 	// Quality is the quality of lossy pictures, video and sound, 1 to 100;
 	// 0 is 85. WebP at 100 is lossless.
 	Quality int
@@ -362,6 +363,9 @@ func Convert(ctx context.Context, src, dir string, to Format, o Options, p Progr
 		n := float64(len(route.steps))
 		step := func(d float64) { p((float64(i) + min(max(d, 0), 1)) / n * 0.98) }
 		job := &job{ctx: ctx, src: in, dst: out, from: byID[route.through[i]], to: next, o: o, p: step, name: name}
+		if i != len(route.steps)-1 || from.Kind != Image || (to.ID != "jpg" && to.ID != "webp") {
+			job.o.ImageLimit = nil
+		}
 		if err := e.run(job); err != nil {
 			return "", err
 		}

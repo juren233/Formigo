@@ -183,13 +183,13 @@ enum Formats {
     /// Picture formats this device's ImageIO can write.
     static let writableImages: Set<String> = {
         let types = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
-        return Set(imageUTIs.filter { types.contains($0.value) }.keys)
+        return Set(imageUTIs.filter { types.contains($0.value) }.keys).union(["webp"])
     }()
 
     private static let imageOrder = ["jpg", "png", "heic", "webp", "avif", "gif", "bmp", "tiff", "ico", "icns"]
 
     /// The targets a source format can become, in display order. The source's
-    /// own format is left out.
+    /// own format is left out except for JPG and WebP recompression.
     static func targets(for source: Source) -> [String] {
         let list: [String]
         switch source.kind {
@@ -212,7 +212,7 @@ enum Formats {
         case .archive:
             list = ["unzip"]
         }
-        return list.filter { $0 != source.id }
+        return list.filter { $0 != source.id || $0 == "jpg" || $0 == "webp" }
     }
 
     static func targets(forExtension ext: String) -> [String] {
@@ -252,6 +252,8 @@ struct ConvertOptions: Sendable, Equatable {
     var indent: Int = 2
     /// Video resolution: "original", "1080", "720".
     var videoResolution: String = "original"
+    var byteLimit = 0
+    var allowResize = false
 }
 
 /// Which options matter for a set of target IDs.

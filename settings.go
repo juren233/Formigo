@@ -16,11 +16,12 @@ import (
 // and the choices of the last conversions, kept in a JSON file of the app's
 // data directory.
 type settings struct {
-	Appearance string `json:"appearance"` // "system", "light" or "dark"
-	Accent     string `json:"accent"`     // an accent's ID
-	Motion     string `json:"motion"`     // "full", "calm" or "off"
-	Mascot     bool   `json:"mascot"`     // the gopher shows
-	OLED       bool   `json:"oled"`       // dark is pure black, for OLED screens
+	Presets    map[string]imagePreset `json:"imagePresets,omitempty"`
+	Appearance string                 `json:"appearance"` // "system", "light" or "dark"
+	Accent     string                 `json:"accent"`     // an accent's ID
+	Motion     string                 `json:"motion"`     // "full", "calm" or "off"
+	Mascot     bool                   `json:"mascot"`     // the gopher shows
+	OLED       bool                   `json:"oled"`       // dark is pure black, for OLED screens
 
 	Targets map[string]string `json:"targets"` // a kind's format, by kind
 	Quality float64           `json:"quality"`
@@ -191,6 +192,8 @@ func (a *formigo) persist() {
 
 // reset goes back to a new install's settings.
 func (a *formigo) reset() {
+	a.limitSize, a.limitKB = false, "500"
+	a.editingPreset, a.presetName, a.selectedPreset = "", "", ""
 	a.apply(defaults())
 }
 

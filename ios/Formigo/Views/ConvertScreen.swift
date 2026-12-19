@@ -29,6 +29,7 @@ struct ConvertScreen: View {
     @State private var importing = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var optionsKind: FileKind?
+    @State private var merging = false
 
     var body: some View {
         NavigationStack {
@@ -38,7 +39,7 @@ struct ConvertScreen: View {
                     EmptyStage(pickPhotos: { picking = true }, pickFiles: { importing = true })
                         .transition(.opacity.combined(with: .scale(scale: 0.985)))
                 } else {
-                    QueueList(optionsKind: $optionsKind)
+                    QueueList(optionsKind: $optionsKind, merging: $merging)
                         .transition(.opacity)
                 }
             }
@@ -74,6 +75,22 @@ struct ConvertScreen: View {
                 } else if !queue.items.isEmpty {
                     RunBar().padding(.bottom, 8)
                 }
+            }
+        }
+        .sheet(isPresented: $merging) { MergePages(items: queue.items(of: .image)).themed(p) }
+        .overlay {
+            if let question = queue.questions.first {
+                ZStack {
+                    Color.black.opacity(0.4).ignoresSafeArea().onTapGesture {}
+                    VStack(spacing: 18) {
+                        Text("缩小图片以符合上限？").font(.headline)
+                        Text(question.message)
+                        HStack(spacing: 32) {
+                            Button("跳过") { queue.answer(false) }
+                            Button("缩小再试") { queue.answer(true) }.buttonStyle(.borderedProminent)
+                        }
+                    }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)).padding(24)
+                }.id(question.id)
             }
         }
         .photosPicker(isPresented: $picking, selection: $picked, matching: .any(of: [.images, .videos]),
@@ -163,9 +180,27 @@ struct QueueList: View {
     @Environment(\.palette) private var p
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var optionsKind: FileKind?
+    @Binding var merging: Bool
 
     var body: some View {
         List {
+            if !queue.summary.isEmpty { Text(queue.summary).font(.footnote).plainRow(top: 6, bottom: 6) }
+            if queue.kinds.contains(.image) {
+                HStack {
+                    if queue.items(of: .image).count > 1 {
+                        Button("多图合成 PDF") { merging = true }
+                    }
+                    if let out = queue.merged { ShareLink("分享 PDF", item: out) }
+                    Spacer()
+                    if !settings.presets.isEmpty {
+                        Menu("图片预设") {
+                            ForEach(settings.presets.keys.sorted(), id: \.self) { name in
+                                Button(name) { queue.applyPreset(name) }
+                            }
+                        }
+                    }
+                }.disabled(queue.running).buttonStyle(.borderless).plainRow(top: 6, bottom: 6)
+            }
             if queue.isMixed && !queue.commonTargets.isEmpty {
                 AllTargetBar()
                     .plainRow(top: 8, bottom: 6)
@@ -311,6 +346,10 @@ struct FileRow: View {
                 .buttonStyle(SoftPressStyle())
                 .transition(.scale.combined(with: .opacity))
             }
+            if item.isWorking {
+                Button { queue.stop(item.id) } label: { Image(systemName: "stop.circle") }
+                    .buttonStyle(.borderless).accessibilityLabel("停止此项")
+            }
             TargetChip(item: item)
         }
         .padding(.horizontal, 12)
@@ -352,7 +391,7 @@ struct FileRow: View {
         case .done(let url):
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill")
-                Text(fileSize(url).bytesText)
+                Text(url == item.url ? "已符合上限 · 保留原图" : fileSize(url).bytesText)
             }
             .font(.system(size: 12, weight: .semibold)).monospacedDigit()
             .foregroundStyle(p.ok)

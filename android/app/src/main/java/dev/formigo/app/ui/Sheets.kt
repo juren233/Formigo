@@ -1,5 +1,15 @@
 package dev.formigo.app.ui
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import dev.formigo.app.convert.Kind
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -131,7 +141,7 @@ fun OptionsSheet(model: AppModel) {
     val opts = Opt.entries.filter { o -> targets.any { o in optionsFor(k, it) } }
     if (opts.isEmpty()) { model.optionsKind = null; return }
     FormigoSheet({ model.optionsKind = null }) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
+        Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Row(Modifier.padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 KindBadge(k, 28.dp)
                 Text("${k.label}选项", color = p.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(start = 10.dp))
@@ -142,10 +152,28 @@ fun OptionsSheet(model: AppModel) {
                 Modifier.padding(horizontal = 16.dp).background(p.surface, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp),
             ) {
                 val o = model.prefs.options
+                if (k == Kind.IMAGE && targets.any { it == "jpg" || it == "webp" }) {
+                    OptionRow("限制图片大小") {
+                        Switch(model.limitEnabled, { v ->
+                            model.limitEnabled = v
+                            model.setOptions { it }
+                        }, colors = switchColors())
+                    }
+                    if (model.limitEnabled) {
+                        OutlinedTextField(model.limitKB, { s ->
+                            model.limitKB = s
+                            model.setOptions { it }
+                        }, label = { Text("每张上限 (KB)") }, singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                            isError = model.limitBytes == 0L, supportingText = {
+                                Text(if (model.limitBytes == 0L) "请输入 1 至 1000000" else "JPG / WebP 自动调画质，缩小前先询问")
+                            })
+                    }
+                }
                 opts.forEachIndexed { i, opt ->
                     if (i > 0) HorizontalDivider(color = p.line)
                     when (opt) {
-                        Opt.QUALITY -> QualityRow(o.quality) { q -> model.setOptions { it.copy(quality = q) } }
+                        Opt.QUALITY -> if (k != Kind.IMAGE || !model.limitEnabled) QualityRow(o.quality) { q -> model.setOptions { it.copy(quality = q) } }
                         Opt.SCALE -> OptionRow("尺寸") { PickerPill("尺寸", Options.SCALES, o.scale, { s -> model.setOptions { it.copy(scale = s) } }) }
                         Opt.DEPTH -> OptionRow("位深") {
                             Segmented(listOf("16 位", "24 位"), Options.DEPTHS.indexOf(o.depth), { i -> model.setOptions { it.copy(depth = Options.DEPTHS[i]) } })
@@ -227,5 +255,91 @@ private fun QualityRow(quality: Int, onChange: (Int) -> Unit) {
             colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.line),
         )
         Text(if (v >= 100f) "无损" else "${v.toInt()}", color = p.muted, fontSize = 15.sp, modifier = Modifier.width(44.dp).padding(start = 10.dp))
+    }
+}
+
+@Composable
+fun ImageDialogs(model: AppModel) {
+    model.question?.let { question ->
+        AlertDialog(onDismissRequest = { model.respond(false) }, title = { Text("缩小图片以符合上限？") },
+            text = { Text(question) },
+            confirmButton = { TextButton(onClick = { model.respond(true) }) { Text("缩小再试") } },
+            dismissButton = { TextButton(onClick = { model.respond(false) }) { Text("跳过") } })
+    }
+    if (!model.mergeOpen) return
+    val pages = remember { mutableStateListOf<Pair<java.io.File,Int>>().apply {
+        addAll(model.items.filter { it.kind == Kind.IMAGE }.map { it.file to 0 })
+    } }
+    FormigoSheet({ model.mergeOpen = false }) {
+        Column(Modifier.padding(16.dp).navigationBarsPadding()) {
+            Text("多图合成 PDF", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("长按文件名拖动排序，或使用下方按钮", fontSize = 12.sp)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                pages.forEachIndexed { index, page ->
+                    var height by remember { mutableIntStateOf(1) }
+                    Column(Modifier.onSizeChanged { height = maxOf(1,it.height) }) {
+                        Text("${index+1}. ${page.first.name} · ${page.second * 90}°",
+                            modifier = Modifier.fillMaxWidth().pointerInput(page.first, index) {
+                                var distance = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { distance = 0f },
+                                    onDragEnd = {
+                                        val offset = kotlin.math.round(distance / height).toInt()
+                                        val to = (index + offset).coerceIn(0, pages.lastIndex)
+                                        if (to != index) pages.add(to, pages.removeAt(index))
+                                    },
+                                    onDrag = { change, delta -> change.consume(); distance += delta.y }
+                                )
+                            })
+                    Row {
+                        TextButton({ pages.add(index-1, pages.removeAt(index)) }, enabled = index > 0) { Text("上移") }
+                        TextButton({ pages.add(index+1, pages.removeAt(index)) }, enabled = index < pages.lastIndex) { Text("下移") }
+                        TextButton({ pages[index] = page.first to (page.second+1)%4 }) { Text("旋转") }
+                        TextButton({ pages.removeAt(index) }, enabled = pages.size > 1) { Text("移除") }
+                    }
+                    }
+                }
+            }
+            TextButton({ model.merge(pages.toList()); model.mergeOpen = false }) { Text("合并 ${pages.size} 页") }
+        }
+    }
+}
+
+@Composable
+fun ImagePresets(model: AppModel) {
+    var editing by remember { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf("") }
+    val formats = Formats.kindTargets(Kind.IMAGE)
+    var target by remember { mutableStateOf(model.groupTarget(Kind.IMAGE).takeIf { id -> formats.any { it.id == id } } ?: "jpg") }
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text("保存当前图片格式、画质、尺寸、大小上限和文件名后缀", color = p.muted, fontSize = 12.sp)
+        model.presetNames.forEach { key ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(key, Modifier.weight(1f), color = p.ink)
+                TextButton({ model.applyPreset(key) }, enabled = !model.running) { Text("套用") }
+                TextButton({ model.applyPreset(key); editing = key; name = key; target = model.groupTarget(Kind.IMAGE) }, enabled = !model.running) { Text("编辑") }
+                TextButton({ model.deletePreset(key); if (editing == key) { editing = null; name = "" } }) { Text("删除") }
+            }
+        }
+        OutlinedTextField(name, { name = it.take(32) }, singleLine = true, label = { Text("预设名称") })
+        OptionRow("图片格式") {
+            PickerPill("图片格式", formats.map { it.label }, formats.indexOfFirst { it.id == target }.coerceAtLeast(0),
+                { index -> target = formats[index].id })
+        }
+        OptionRow("文件名后缀") { SuffixField(model.prefs.suffix) { s -> model.update { it.copy(suffix = s) } } }
+        QualityRow(model.prefs.options.quality) { q -> model.setOptions { it.copy(quality = q) } }
+        OptionRow("尺寸") { PickerPill("尺寸", Options.SCALES, model.prefs.options.scale, { s -> model.setOptions { it.copy(scale = s) } }) }
+        OptionRow("限制图片大小") { Switch(model.limitEnabled, { model.limitEnabled = it; model.setOptions { it } }, colors = switchColors()) }
+        if (model.limitEnabled) OutlinedTextField(model.limitKB, { model.limitKB = it; model.setOptions { it } },
+            label = { Text("每张上限 (KB)") }, singleLine = true, isError = model.limitBytes == 0L)
+        Row {
+            TextButton({
+                model.savePreset(name.trim(), editing, target)
+                editing = null; name = ""
+            }, enabled = name.isNotBlank() && (name.trim() == editing || name.trim() !in model.presetNames) &&
+                (!model.limitEnabled || model.limitBytes > 0)) { Text(if (editing == null) "保存当前设置" else "更新预设") }
+            if (editing != null) TextButton({ editing = null; name = "" }) { Text("结束编辑") }
+        }
     }
 }

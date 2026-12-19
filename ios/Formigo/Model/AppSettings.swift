@@ -13,6 +13,23 @@ final class AppSettings: ObservableObject {
     @AppStorage("suffix") var suffix = ""
     @AppStorage("notify") var notify = true
 
+    @AppStorage("limitEnabled") var limitEnabled = false
+    @AppStorage("limitKB") var limitKB = "500"
+    @AppStorage("imagePresets") private var presetData = Data()
+    struct Preset: Codable {
+        var target, suffix, kb: String
+        var scale, quality: Double
+        var limited: Bool
+    }
+    var presets: [String: Preset] {
+        get { (try? JSONDecoder().decode([String: Preset].self, from: presetData)) ?? [:] }
+        set { if let data = try? JSONEncoder().encode(newValue) { presetData = data } }
+    }
+    var limitBytes: Int {
+        guard limitEnabled, let n = Int(limitKB), (1...1000000).contains(n) else { return 0 }
+        return n * 1000
+    }
+
     @AppStorage("quality") var quality = 0.85
     @AppStorage("scale") var scale = 1.0
     @AppStorage("depth") var bitDepth = 16
@@ -31,7 +48,7 @@ final class AppSettings: ObservableObject {
     }
 
     var options: ConvertOptions {
-        ConvertOptions(quality: quality, scale: scale, bitDepth: bitDepth, mono: mono, indent: indent, videoResolution: resolution)
+        ConvertOptions(quality: quality, scale: scale, bitDepth: bitDepth, mono: mono, indent: indent, videoResolution: resolution, byteLimit: limitBytes)
     }
 
     /// The format a kind's files go to unless the user chooses.
@@ -47,6 +64,7 @@ final class AppSettings: ObservableObject {
     }
 
     func reset() {
+        limitEnabled = false; limitKB = "500"
         let d = UserDefaults.standard
         for k in ["appearance", "oled", "accent", "motion", "mascot", "targets", "workers", "suffix", "notify",
                   "quality", "scale", "depth", "mono", "indent", "resolution"] {

@@ -111,6 +111,7 @@ func (a *formigo) view(c *ui.Context) {
 		}
 		a.encore(c, p, compact)
 	})
+	a.resizeDialog(c)
 }
 
 // titleBar is drawn by the view under the window's controls, and drags the

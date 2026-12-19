@@ -1,5 +1,11 @@
 package dev.formigo.app
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
@@ -41,7 +47,6 @@ import dev.formigo.app.convert.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -148,7 +153,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun setOptions(f: (Options) -> Options) {
         update { it.copy(options = f(it.options)) }
         // Files done in formats these options shape are converted again on the next run.
-        items.filter { it.status == Status.DONE && !it.already }.forEach { reset(it) }
+        items.filter { !running && it.status == Status.DONE && (!it.already || it.kind == Kind.IMAGE) }.forEach { reset(it) }
     }
 
     /** Asks GitHub whether a newer release is out, and says so in the sheet. */
@@ -223,7 +228,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun remove(id: Int) {
         val it = items.firstOrNull { x -> x.id == id } ?: return
-        if (it.status == Status.WORKING) return
+        if (running || it.status == Status.WORKING) return
         items.remove(it)
         if (items.none { x -> x.kind == it.kind }) groupTargets.remove(it.kind)
     }
@@ -231,6 +236,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun clear() {
         if (running) return
         items.clear()
+        merged = null
+        summary = ""
         groupTargets.clear()
         freshOpen = false
     }
@@ -317,16 +324,89 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         return Formats.detect("$name.$ext", Build.VERSION.SDK_INT)
     }
 
+    var limitEnabled by mutableStateOf(false)
+    var limitKB by mutableStateOf("500")
+    val limitBytes: Long get() = limitKB.toLongOrNull()?.takeIf { it in 1L..1000000L }?.times(1000) ?: 0
+    var summary by mutableStateOf("")
+    private val active = mutableStateMapOf<Int, kotlinx.coroutines.Job>()
+    var question by mutableStateOf<String?>(null)
+    private var answer: CompletableDeferred<Boolean>? = null
+    private val prompts = Mutex()
+    fun respond(value: Boolean) { answer?.complete(value) }
+    private suspend fun ask(name: String, bytes: Long, limit: Long) = withContext(Dispatchers.Main) {
+        prompts.withLock {
+            val reply = CompletableDeferred<Boolean>()
+            answer = reply
+            question = "「$name」画质降至 45 仍有 ${(bytes+999)/1000} KB，超过 ${limit/1000} KB。按比例缩小并保留原图？"
+            try { reply.await() } finally { question = null; answer = null }
+        }
+    }
+
+    fun stop(item: Item) { active[item.id]?.cancel() }
+    fun canStop(item: Item) = item.id in active && item.status == Status.WORKING
+
+    var mergeOpen by mutableStateOf(false)
+    var merged by mutableStateOf<File?>(null)
+    fun merge(pages: List<Pair<File,Int>>) {
+        if (running || pages.isEmpty()) return
+        runIds = emptySet()
+        running = true
+        merged = null
+        summary = "正在合并图片…"
+        viewModelScope.launch {
+            try {
+                merged = engine.mergePages(pages, File(ctx.cacheDir, "out/pdf"))
+                summary = "已合并 ${pages.size} 页"
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { summary = e.message ?: "合并失败" }
+            catch (e: OutOfMemoryError) { summary = "图片太大，内存不足" }
+            finally { running = false }
+        }
+    }
+
+    private val presetStore = app.getSharedPreferences("image-presets", 0)
+    var presetNames by mutableStateOf(presetStore.all.keys.sorted())
+    fun savePreset(name: String, previous: String?, target: String) {
+        val data = org.json.JSONObject().put("target", target).put("suffix", prefs.suffix)
+            .put("quality", prefs.options.quality).put("scale", prefs.options.scale)
+            .put("limited", limitEnabled).put("kb", limitKB)
+        val edit = presetStore.edit()
+        if (previous != null && previous != name) edit.remove(previous)
+        edit.putString(name, data.toString()).apply()
+        presetNames = presetStore.all.keys.sorted()
+    }
+    fun deletePreset(name: String) {
+        presetStore.edit().remove(name).apply()
+        presetNames = presetStore.all.keys.sorted()
+    }
+    fun applyPreset(name: String) {
+        if (running) return
+        val data = org.json.JSONObject(presetStore.getString(name,null) ?: return)
+        limitEnabled = data.getBoolean("limited")
+        limitKB = data.getString("kb")
+        val target = data.getString("target")
+        update { it.copy(suffix = data.getString("suffix"), targets = it.targets + (Kind.IMAGE to target),
+            options = it.options.copy(quality = data.getInt("quality"), scale = data.getInt("scale"))) }
+        groupTargets[Kind.IMAGE] = target
+        items.filter { it.kind == Kind.IMAGE }.forEach { it.own = null; reset(it) }
+    }
+
     // Converting.
 
     fun start() {
         if (running) return
         val todo = items.filter { it.status == Status.WAITING || it.status == Status.FAILED }
         if (todo.isEmpty()) return
+        val limit = if (limitEnabled) limitBytes else 0L
+        if (limitEnabled && limit == 0L && todo.any { it.kind == Kind.IMAGE && targetOf(it) in listOf("jpg","webp") }) {
+            toast("请在图片选项输入 1 至 1000000 KB"); return
+        }
+        summary = ""
+        val targets = todo.associateWith { targetOf(it) }
         running = true
         runIds = todo.map { it.id }.toSet()
         freshOpen = false
-        val outDir = File(ctx.cacheDir, "out/" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
+        val outDir = File(ctx.cacheDir, "out/" + java.util.UUID.randomUUID())
         val p = prefs
         viewModelScope.launch {
             todo.forEach { it.status = Status.WAITING; it.progress = 0f; it.error = null }
@@ -334,25 +414,37 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val gate = Semaphore(p.workers)
             val jobs = rest.map { item ->
                 async {
-                    gate.withPermit { one(item, outDir, p) }
+                    try {
+                        gate.withPermit { one(item, File(outDir, item.id.toString()), p, targets.getValue(item), limit) }
+                    } catch (e: CancellationException) {
+                        item.status = Status.WAITING
+                        item.progress = 0f
+                        File(outDir, item.id.toString()).deleteRecursively()
+                        item.error = "已停止"
+                    } finally { active.remove(item.id) }
                 }
             }.toMutableList()
+            rest.zip(jobs).forEach { (item, task) -> if (!task.isCompleted) active[item.id] = task }
             if (zips.isNotEmpty()) jobs.add(async { gate.withPermit { packed(zips, outDir, p) } })
-            jobs.awaitAll()
+            jobs.joinAll()
+            active.clear()
             running = false
             cheers++
-            val ok = todo.count { it.status == Status.DONE }
-            val failed = todo.count { it.status == Status.FAILED }
-            if (p.notify) notifyDone(ok, failed)
+            val ok = todo.count { it.status == Status.DONE && !it.already }
+            val stopped = todo.count { it.status == Status.WAITING }
+            val skipped = todo.count { it.already || it.error?.startsWith("已跳过") == true }
+            val failed = todo.size - ok - stopped - skipped
+            summary = "完成 $ok · 失败 $failed · 跳过 $skipped · 停止 $stopped"
+            if (p.notify) notifyDone(summary)
         }
     }
 
-    private suspend fun one(item: Item, outDir: File, p: Prefs) {
+    private suspend fun one(item: Item, outDir: File, p: Prefs, target: String, limit: Long) {
         item.status = Status.WORKING
-        val target = targetOf(item)
-        val job = Job(item.file, item.source, target, p.options, outDir, item.file.nameWithoutExtension + p.suffix)
+        val job = Job(item.file, item.source, target, p.options, outDir, item.file.nameWithoutExtension + p.suffix, limit) { size -> ask(item.name,size,limit) }
         try {
             val r = engine.convert(job) { v -> item.progress = v }
+            currentCoroutineContext().ensureActive()
             item.outputs = r.files
             item.already = r.already
             item.progress = 1f
@@ -471,7 +563,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
 
-    private fun notifyDone(ok: Int, failed: Int) {
+    private fun notifyDone(text: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -481,10 +573,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val text = if (failed == 0) "已转换 $ok 个文件" else "已转换 $ok 个，$failed 个失败"
+
         val n = NotificationCompat.Builder(ctx, "done")
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("转换完成")
+            .setContentTitle("本次转换结果")
             .setContentText(text)
             .setContentIntent(open)
             .setAutoCancel(true)

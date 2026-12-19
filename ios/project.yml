@@ -5,6 +5,9 @@ options:
     iOS: "17.0"
   createIntermediateGroups: true
 packages:
+  libwebp:
+    url: https://github.com/SDWebImage/libwebp-Xcode
+    from: 1.6.0
   Yams:
     url: https://github.com/jpsim/Yams
     from: 6.2.0
@@ -31,6 +34,7 @@ targets:
       - package: Yams
       - package: TOMLKit
       - package: ZIPFoundation
+      - package: libwebp
     info:
       path: Formigo/Info.plist
       properties:

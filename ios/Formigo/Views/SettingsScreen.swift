@@ -44,6 +44,9 @@ struct SettingsScreen: View {
                 }
                 .listRowBackground(p.surface)
 
+                Section("图片预设") {
+                    NavigationLink("管理常用设置") { ImagePresets() }
+                }.listRowBackground(p.surface)
                 Section("默认格式") {
                     ForEach(FileKind.allCases) { kind in
                         Picker(selection: Binding(get: { settings.defaultTarget(kind) },

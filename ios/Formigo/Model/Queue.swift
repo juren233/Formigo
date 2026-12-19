@@ -37,6 +37,59 @@ final class Queue: ObservableObject {
     /// A format for every file of a mixed batch, where it applies.
     @Published var allTarget: String?
     @Published var running = false
+    @Published var summary = ""
+    @Published var merged: URL?
+    struct Question: Identifiable {
+        let id: UUID
+        let message: String
+        let answer: CheckedContinuation<Bool, Never>
+    }
+    @Published private(set) var questions: [Question] = []
+    private var active: [UUID: Task<Void, Never>] = [:]
+    private var runOptions = ConvertOptions()
+    private var runTargets: [UUID: String] = [:]
+    private var runSuffix = ""
+
+    func answer(_ yes: Bool) {
+        guard !questions.isEmpty else { return }
+        questions.removeFirst().answer.resume(returning: yes)
+    }
+
+    func stop(_ id: UUID) {
+        active[id]?.cancel()
+        if let n = questions.firstIndex(where: { $0.id == id }) {
+            questions.remove(at: n).answer.resume(returning: false)
+        }
+    }
+
+    func applyPreset(_ name: String) {
+        guard !running, let preset = settings.presets[name] else { return }
+        settings.quality = preset.quality
+        settings.scale = preset.scale
+        settings.limitEnabled = preset.limited
+        settings.limitKB = preset.kb
+        settings.suffix = preset.suffix
+        settings.setDefaultTarget(.image, preset.target)
+        for n in items.indices where items[n].kind == .image { items[n].override = nil }
+        setGroupTarget(.image, preset.target)
+    }
+
+    func merge(_ pages: [(URL, Int)]) {
+        guard !running, !pages.isEmpty else { return }
+        running = true
+        merged = nil
+        summary = "正在合并图片…"
+        let out = outbox.appendingPathComponent("合并图片-" + UUID().uuidString.prefix(8) + ".pdf")
+        Task {
+            defer { running = false }
+            do {
+                try await ImageEngine.merge(pages, into: out)
+                merged = out
+                summary = "已合并 \(pages.count) 页"
+            } catch { summary = error.localizedDescription }
+        }
+    }
+
     /// Kinds just added, for the "转换为" sheet.
     @Published var freshKinds: [FileKind] = []
     @Published var showFresh = false
@@ -198,7 +251,7 @@ final class Queue: ObservableObject {
     }
 
     func remove(_ id: UUID) {
-        guard let it = items.first(where: { $0.id == id }), !it.isWorking else { return }
+        guard !running, let it = items.first(where: { $0.id == id }), !it.isWorking else { return }
         items.removeAll { $0.id == id }
         try? FileManager.default.removeItem(at: it.url.deletingLastPathComponent())
         if items.isEmpty { allTarget = nil }
@@ -208,6 +261,7 @@ final class Queue: ObservableObject {
         guard !running else { return }
         for it in items { try? FileManager.default.removeItem(at: it.url.deletingLastPathComponent()) }
         items.removeAll()
+        merged = nil; summary = ""
         allTarget = nil
         try? FileManager.default.removeItem(at: outbox)
         try? FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
@@ -239,6 +293,13 @@ final class Queue: ObservableObject {
         guard !running else { return }
         let ids = pending.map(\.id)
         guard !ids.isEmpty else { return }
+        runOptions = settings.options
+        runSuffix = settings.suffix
+        runTargets = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, target(of: $0)) })
+        if settings.limitEnabled && runOptions.byteLimit == 0 && pending.contains(where: {
+            $0.kind == .image && ["jpg","webp"].contains(target(of: $0))
+        }) { show("请在图片选项输入 1 至 1000000 KB"); return }
+        summary = ""
         running = true
         let workers = max(1, min(8, settings.workers))
         // Keep going for a while if the app is sent to the background.
@@ -256,7 +317,16 @@ final class Queue: ObservableObject {
                 }
             }
             running = false
-            finishedRuns += 1
+            let batch = items.filter { runTargets[$0.id] != nil }
+            let skipped = batch.filter { item in
+                if case .failed(let text) = item.status { return text.hasPrefix("已跳过") }
+                return item.output == item.url
+            }.count
+            let stopped = batch.filter { $0.status == .ready }.count
+            let ok = batch.filter { $0.output != nil && $0.output != $0.url }.count
+            let failed = batch.count - skipped - stopped - ok
+            summary = "完成 \(ok) · 失败 \(failed) · 跳过 \(skipped) · 停止 \(stopped)"
+            if ok > 0 { finishedRuns += 1 }
             notifyDone()
         }
     }
@@ -264,19 +334,48 @@ final class Queue: ObservableObject {
     private func convert(_ id: UUID) async {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         let item = items[i]
-        let target = target(of: item)
-        let options = settings.options
-        let base = item.url.deletingPathExtension().lastPathComponent + settings.suffix
+        guard let target = runTargets[id] else { return }
+        let task = Task { await process(item, target: target, options: runOptions) }
+        active[id] = task
+        await task.value
+        active[id] = nil
+    }
+
+    private func process(_ item: QueueItem, target: String, options: ConvertOptions) async {
+        let id = item.id
+        var options = options
+        if item.kind == .image && item.source.id == target && ["jpg","webp"].contains(target)
+            && options.scale == 1 && item.size > 0 && item.size <= options.byteLimit {
+            update(id) { $0.status = .done(item.url) }
+            return
+        }
+        let base = item.url.deletingPathExtension().lastPathComponent + runSuffix
         let dir = outbox.appendingPathComponent(item.id.uuidString, isDirectory: true)
         try? FileManager.default.removeItem(at: dir)
         update(id) { $0.status = .working(0) }
         do {
-            let out = try await Engine.convert(item.url, to: target, options: options, into: dir, baseName: base) { p in
-                Task { @MainActor in self.update(id) { if case .working = $0.status { $0.status = .working(p) } } }
+            while true {
+                try Task.checkCancellation()
+                do {
+                    let out = try await Engine.convert(item.url, to: target, options: options, into: dir, baseName: base) { p in
+                        Task { @MainActor in self.update(id) { if case .working = $0.status { $0.status = .working(p) } } }
+                    }
+                    try Task.checkCancellation()
+                    update(id) { $0.status = .done(out) }
+                    return
+                } catch let request as ImageEngine.NeedsResize {
+                    try Task.checkCancellation()
+                    let msg = "「\(item.name)」画质降至 45 仍有 \((request.bytes+999)/1000) KB，超过 \(options.byteLimit/1000) KB。按比例缩小并保留原图？"
+                    options.allowResize = await withCheckedContinuation { reply in
+                        questions.append(Question(id: id, message: msg, answer: reply))
+                    }
+                    if !options.allowResize { throw ConvertError.failed("已跳过：未缩小图片") }
+                }
             }
-            update(id) { $0.status = .done(out) }
         } catch {
-            update(id) { $0.status = .failed(error.localizedDescription) }
+            try? FileManager.default.removeItem(at: dir)
+            let cancelled = Task.isCancelled
+            update(id) { $0.status = cancelled ? .ready : .failed(error.localizedDescription) }
         }
     }
 
@@ -326,10 +425,9 @@ final class Queue: ObservableObject {
 
     private func notifyDone() {
         guard settings.notify, UIApplication.shared.applicationState != .active else { return }
-        let failed = items.filter { if case .failed = $0.status { true } else { false } }.count
         let content = UNMutableNotificationContent()
         content.title = "Formigo"
-        content.body = failed > 0 ? "已转换 \(doneCount) 个文件，\(failed) 个失败" : "已转换 \(doneCount) 个文件"
+        content.body = summary
         content.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }

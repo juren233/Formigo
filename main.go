@@ -53,7 +53,10 @@ type item struct {
 	err      string
 	// already is set when a document is in the format chosen, which
 	// leaves nothing to convert.
-	already bool
+	already     bool
+	withinLimit bool
+	cancel      context.CancelFunc
+	run         uint64
 	// Runs of the row's one-shot animations: the flash as it finishes and
 	// the shake as it fails.
 	doneRun, failRun uint64
@@ -65,14 +68,22 @@ type formigo struct {
 	items  []*item
 	nextID int
 
-	targets map[convert.Kind]string
-	quality float64
-	scale   string
-	depth   int // 0: 16-bit, 1: 24-bit
-	mono    bool
-	indent  int // 0: 2 spaces, 1: 4 spaces, 2: compact
-	where   int // 0: next to the file, 1: a folder chosen
-	outDir  string
+	targets                                   map[convert.Kind]string
+	quality                                   float64
+	limitSize                                 bool
+	limitKB                                   string
+	resizeRequests                            []resizeRequest
+	summary                                   string
+	presetName, editingPreset, selectedPreset string
+	pages                                     []convert.PDFPage
+	merged                                    string
+
+	scale  string
+	depth  int // 0: 16-bit, 1: 24-bit
+	mono   bool
+	indent int // 0: 2 spaces, 1: 4 spaces, 2: compact
+	where  int // 0: next to the file, 1: a folder chosen
+	outDir string
 
 	running  bool
 	cancel   context.CancelFunc
@@ -125,6 +136,7 @@ func newApp() *formigo {
 	a := &formigo{
 		targets: map[convert.Kind]string{},
 		quality: 85,
+		limitKB: "500",
 		scale:   scales[0],
 	}
 	for _, k := range convert.Kinds {
@@ -408,7 +420,13 @@ func (a *formigo) boop(now time.Time, then func()) {
 }
 
 func (a *formigo) remove(id int) {
-	a.items = slices.DeleteFunc(a.items, func(it *item) bool { return it.id == id && it.status != working })
+	a.items = slices.DeleteFunc(a.items, func(it *item) bool {
+		if it.id != id || it.status == working || it.cancel != nil {
+			return false
+		}
+		a.pages = slices.DeleteFunc(a.pages, func(page convert.PDFPage) bool { return page.Path == it.path })
+		return true
+	})
 }
 
 func (a *formigo) clear() {
@@ -416,6 +434,9 @@ func (a *formigo) clear() {
 		return
 	}
 	a.items = nil
+	a.pages = nil
+	a.summary = ""
+	a.merged = ""
 }
 
 // kinds returns the kinds of the files queued, in the interface's order.
@@ -480,6 +501,10 @@ func (a *formigo) start() {
 	if a.running {
 		return
 	}
+	limit := a.sizeLimit()
+	if limit < 0 {
+		return
+	}
 	// Converted again, with what is chosen now.
 	if len(a.pending()) == 0 {
 		for _, it := range a.items {
@@ -493,17 +518,34 @@ func (a *formigo) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.running, a.cancel, a.finished = true, cancel, 0
 	a.runs++
+	a.summary = ""
 	opts := a.options()
 	type job struct {
-		it   *item
-		to   convert.Format
-		dir  string
-		opts convert.Options
+		ctx    context.Context
+		cancel context.CancelFunc
+		it     *item
+		to     convert.Format
+		dir    string
+		opts   convert.Options
 	}
 	queue := make(chan job, len(jobs))
 	for _, it := range jobs {
 		to, _ := convert.Lookup(a.targetOf(it))
 		it.status, it.progress, it.err, it.already = waiting, 0, "", false
+		it.withinLimit = false
+		it.run = a.runs
+		it.out, it.outSize = "", 0
+		o := opts
+		if limit > 0 && canLimit(it.kind, to.ID) {
+			o.ImageLimit = &convert.ImageLimit{Bytes: limit, AskResize: a.askResize(it.name, limit)}
+			if it.from == to.ID && o.Scale == 0 {
+				if info, err := os.Stat(it.path); err == nil && info.Size() > 0 && info.Size() <= limit {
+					it.status, it.progress, it.already = done, 1, true
+					it.withinLimit, it.out, it.size = true, it.path, info.Size()
+					continue
+				}
+			}
+		}
 		if it.from == to.ID && it.kind != convert.Image && it.kind != convert.Video && it.kind != convert.Audio && it.kind != convert.Data {
 			// A document in its own format would come out the same; a
 			// picture, a clip or data comes out resized, recompressed or
@@ -512,14 +554,14 @@ func (a *formigo) start() {
 			a.finished++
 			continue
 		}
-		o := opts
 		o.Name = strings.TrimSuffix(it.name, filepath.Ext(it.name)) + cleanSuffix(a.prefs.Suffix)
-		queue <- job{it, to, a.outputDir(it), o}
+		child, stop := context.WithCancel(ctx)
+		it.cancel = stop
+		queue <- job{child, stop, it, to, a.outputDir(it), o}
 	}
 	jobs = slices.DeleteFunc(jobs, func(it *item) bool { return it.already })
 	if len(jobs) == 0 {
-		a.running, a.cancel = false, nil
-		cancel()
+		a.stopped()
 		return
 	}
 	close(queue)
@@ -529,26 +571,29 @@ func (a *formigo) start() {
 			for j := range queue {
 				a.update(func() { j.it.status = working })
 				var last time.Time
-				out, err := convert.Convert(ctx, j.it.path, j.dir, j.to, j.opts, func(d float64) {
+				out, err := convert.Convert(j.ctx, j.it.path, j.dir, j.to, j.opts, func(d float64) {
 					// A frame per tick of progress is plenty.
 					if now := time.Now(); now.Sub(last) > 30*time.Millisecond || d >= 1 {
 						last = now
 						a.update(func() { j.it.progress = d })
 					}
 				})
+				cancelled := j.ctx.Err() != nil
+				j.cancel()
 				var size int64
 				if st, serr := os.Stat(out); err == nil && serr == nil {
 					size = st.Size()
 				}
 				a.update(func() {
 					it := j.it
+					it.cancel = nil
 					switch {
 					case err == nil:
 						it.status, it.progress, it.out, it.outSize = done, 1, out, size
 						it.doneRun++
 						a.finished++
-					case ctx.Err() != nil:
-						it.status, it.progress = waiting, 0
+					case cancelled:
+						it.status, it.progress, it.err = waiting, 0, "已停止"
 					default:
 						it.status, it.err = failed, err.Error()
 						it.failRun++
@@ -565,28 +610,42 @@ func (a *formigo) start() {
 
 // stopped is called on the main thread once a run ends.
 func (a *formigo) stopped() {
+	a.resizeRequests = nil
 	a.running = false
 	if a.cancel != nil {
 		a.cancel()
 	}
-	if a.finished == 0 {
-		return
-	}
-	a.cheers++
-	a.cheerAt = time.Now()
+	a.cancel = nil
 	var last *item
+	var ok, bad, skipped, stopped int
 	for _, it := range a.items {
-		if it.status == done && it.out != "" {
-			last = it
+		if it.run != a.runs {
+			continue
 		}
+		switch {
+		case it.already || strings.HasPrefix(it.err, "已跳过"):
+			skipped++
+		case it.status == failed:
+			bad++
+		case it.status == done:
+			ok++
+			last = it
+		default:
+			stopped++
+		}
+	}
+	a.summary = fmt.Sprintf("完成 %d · 失败 %d · 跳过 %d · 停止 %d", ok, bad, skipped, stopped)
+	if ok > 0 && stopped == 0 {
+		a.cheers++
+		a.cheerAt = time.Now()
 	}
 	// Told, if the user asked, when the window is not in front. Showing
 	// waits for the system (and its permission, the first time),
 	// so it goes off the main thread.
 	if a.prefs.Notify && a.win != nil && !a.win.IsFocused() {
 		n := mygo.NewNotification(mygo.NotificationOptions{
-			Title: "转换完成",
-			Body:  fmt.Sprintf("%d 个文件已转换", a.finished),
+			Title: "本次转换结果",
+			Body:  a.summary,
 		})
 		go n.Show()
 	}

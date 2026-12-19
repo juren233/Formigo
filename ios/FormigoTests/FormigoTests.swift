@@ -20,7 +20,7 @@ final class FormatMappingTests: XCTestCase {
 
     func testTargetsLeaveOutTheSourceFormat() {
         XCTAssertFalse(Formats.targets(forExtension: "png").contains("png"))
-        XCTAssertFalse(Formats.targets(forExtension: "jpeg").contains("jpg"))
+        XCTAssertTrue(Formats.targets(forExtension: "jpeg").contains("jpg"))
         XCTAssertFalse(Formats.targets(forExtension: "yml").contains("yaml"))
         XCTAssertTrue(Formats.targets(forExtension: "heic").contains("jpg"))
         XCTAssertTrue(Formats.targets(forExtension: "heic").contains("pdf"))
@@ -224,6 +224,34 @@ final class TextConversionTests: XCTestCase {
 }
 
 final class MediaConversionTests: XCTestCase {
+    func testImageLimitAndOrderedPDF() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let src = dir.appendingPathComponent("source.png")
+        let original = Fixtures.png(width: 320, height: 200)
+        try original.write(to: src)
+        for id in ["jpg", "webp"] {
+            let out = try await Engine.convert(src, to: id, options: ConvertOptions(byteLimit: 20_000),
+                                               into: dir, baseName: "result")
+            XCTAssertLessThanOrEqual(try Data(contentsOf: out).count, 20_000)
+            XCTAssertNotNil(UIImage(contentsOfFile: out.path))
+            XCTAssertTrue(Formats.targets(for: try XCTUnwrap(Formats.source(for: out))).contains(id))
+        }
+        do {
+            _ = try await Engine.convert(src, to: "jpg", options: ConvertOptions(byteLimit: 32),
+                                         into: dir, baseName: "tiny")
+            XCTFail("Oversize image written without confirmation")
+        } catch let request as ImageEngine.NeedsResize { XCTAssertGreaterThan(request.bytes, 32) }
+        let pdf = dir.appendingPathComponent("pages.pdf")
+        try await ImageEngine.merge([(src, 1), (src, 0)], into: pdf)
+        let doc = try XCTUnwrap(PDFDocument(url: pdf))
+        XCTAssertEqual(doc.pageCount, 2)
+        XCTAssertEqual(doc.page(at: 0)?.rotation, 90)
+        XCTAssertEqual(doc.page(at: 1)?.rotation, 0)
+        XCTAssertEqual(try Data(contentsOf: src), original)
+    }
+
+
     func testImageConversions() async throws {
         let dir = try tempDir()
         let png = dir.appendingPathComponent("pic.png")

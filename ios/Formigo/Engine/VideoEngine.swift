@@ -57,9 +57,20 @@ enum VideoEngine {
             }
         }
         defer { ticker.cancel() }
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously { c.resume() }
+        // AVFoundation permits cancelling an in-flight export from another queue.
+        // Only expose cancellation to the task's synchronous cancellation handler.
+        final class ExportCancellation: @unchecked Sendable {
+            private let export: AVAssetExportSession
+            init(_ export: AVAssetExportSession) { self.export = export }
+            func cancel() { export.cancelExport() }
         }
+        let cancellation = ExportCancellation(session)
+        try Task.checkCancellation()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                session.exportAsynchronously { c.resume() }
+            }
+        } onCancel: { cancellation.cancel() }
         switch session.status {
         case .completed: return
         case .cancelled: throw CancellationError()

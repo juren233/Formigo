@@ -32,6 +32,7 @@ enum AudioEngine {
         var finished = false
 
         while true {
+            try Task.checkCancellation()
             outBuf.frameLength = 0
             var err: NSError?
             let status = converter.convert(to: outBuf, error: &err) { count, inStatus in

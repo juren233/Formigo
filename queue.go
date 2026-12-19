@@ -26,6 +26,12 @@ func (a *formigo) queue(c *ui.Context, p palette, compact bool) {
 		ui.Text(c, bytesText(total)).FontSize(12).TextColor(p.faint).FontFeatures("tnum").
 			ContentTransition(ui.ContentTransition{Numeric: true})
 	})
+	if a.summary != "" {
+		ui.Text(c, a.summary).TextColor(p.muted).FontSize(12).MaxLines(2)
+	}
+	if a.merged != "" && ui.Button(c.Key("merged"), "显示合并后的 PDF").Clicked() {
+		mygo.Shell.ShowItemInFolder(a.merged)
+	}
 	gap := float32(8)
 	// The files by kind, as they were recognized, each kind under what
 	// it becomes.
@@ -173,7 +179,10 @@ func (a *formigo) card(c *ui.Context, p palette, it *item, compact bool) ui.Elem
 			if m.Item("显示原文件").Chosen() {
 				mygo.Shell.ShowItemInFolder(it.path)
 			}
-			if m.Item("移除").Disabled(it.status == working).Chosen() {
+			if it.cancel != nil && m.Item("停止此项").Chosen() {
+				it.cancel()
+			}
+			if m.Item("移除").Disabled(it.cancel != nil).Chosen() {
 				id := it.id
 				a.update(func() { a.remove(id) })
 			}
@@ -200,13 +209,19 @@ func (a *formigo) card(c *ui.Context, p palette, it *item, compact bool) ui.Elem
 					line += "  ·  " + it.meta
 				}
 				switch {
+				case it.status == waiting && it.err == "已停止":
+					ui.Text(c, "已停止 · 可重新转换").FontSize(11.5).TextColor(p.muted)
 				case it.status == failed:
 					ui.Text(c, it.err).FontSize(11.5).TextColor(p.bad).MaxLines(1).Tooltip(it.err).
 						Transition(ui.ElementTransition{Animation: &snap, Enter: &ui.Motion{Y: 4, Blur: 3}})
 				case it.status == done && it.already:
 					ui.Text(c, line).FontSize(11.5).TextColor(p.muted).MaxLines(1).FontFeatures("tnum")
 					target, _ := convert.Lookup(a.targetOf(it))
-					ui.Text(c.Key("already"), "已是 "+target.Label+" 格式").FontSize(11.5).TextColor(p.faint).SingleLine().
+					label := "已是 " + target.Label + " 格式"
+					if it.withinLimit {
+						label = "已符合上限 · 保留原图"
+					}
+					ui.Text(c.Key("already"), label).FontSize(11.5).TextColor(p.faint).SingleLine().
 						Transition(ui.ElementTransition{Animation: &snap, Enter: &ui.Motion{X: -6, Blur: 4}})
 				case it.status == done && it.outSize > 0:
 					ui.Text(c, line).FontSize(11.5).TextColor(p.muted).MaxLines(1).FontFeatures("tnum")
@@ -302,7 +317,11 @@ func (a *formigo) state(c *ui.Context, p palette, it *item, hot bool) {
 	}
 	switch it.status {
 	case working:
-		ring := ui.Box(c.Key("ring")).Absolute().Fill().Transition(swap)
+		ring := ui.ButtonBase(c.Key("ring")).Absolute().Fill().Transition(swap).Label("停止此项").Tooltip("停止此项").Center()
+		if ring.Clicked() && it.cancel != nil {
+			it.cancel()
+		}
+		ring.Children(func() { ui.Box(c.Key("stop")).Size(9, 9).Radius(2).Background(p.accent) })
 		shown := float32(ring.AnimateTo("p", float32(it.progress), settle))
 		ring.Draw(func(pt *ui.Painter, r ui.Rect) {
 			cx, cy, rad := r.X+r.W/2, r.Y+r.H/2, r.W/2-3

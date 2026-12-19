@@ -126,6 +126,20 @@ private fun Queue(model: AppModel, pickers: Pickers, share: (List<File>) -> Unit
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomRoom(true)),
     ) {
+        item {
+            if (model.summary.isNotEmpty()) Text(model.summary, color = p.ink, fontSize = 13.sp)
+            if (model.count(Kind.IMAGE) > 0) {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    if (model.count(Kind.IMAGE) > 1) androidx.compose.material3.TextButton(
+                        onClick = { model.mergeOpen = true }, enabled = !model.running
+                    ) { Text("多图合成 PDF", color = p.accent) }
+                    model.merged?.let { file -> androidx.compose.material3.TextButton(onClick = { share(listOf(file)) }) { Text("分享合并结果", color = p.accent) } }
+                    model.presetNames.forEach { name -> androidx.compose.material3.TextButton(
+                        onClick = { model.applyPreset(name) }, enabled = !model.running
+                    ) { Text(name, color = p.accent) } }
+                }
+            }
+        }
         item(key = "head") { QueueHead(model, Modifier.animateItem()) }
         val common = model.commonChoices()
         if (common.isNotEmpty()) {
@@ -340,10 +354,11 @@ private fun StatusLine(model: AppModel, it: Item) {
     val p = LocalPalette.current
     val base = bytes(it.size) + (it.meta?.let { m -> "  ·  $m" } ?: "")
     when {
+        it.status == Status.WAITING && it.error == "已停止" -> Text("已停止 · 可重新转换", color = p.muted, fontSize = 11.5.sp)
         it.status == Status.FAILED -> Text(it.error ?: "转换失败", color = p.bad, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         it.status == Status.DONE && it.already -> {
             val f = Formats.format(model.targetOf(it))
-            Text("已是 ${f?.label} 格式", color = p.faint, fontSize = 11.5.sp, maxLines = 1)
+            Text(if (model.limitEnabled && it.kind == Kind.IMAGE && f?.id in listOf("jpg","webp")) "已符合上限 · 保留原图" else "已是 ${f?.label} 格式", color = p.faint, fontSize = 11.5.sp, maxLines = 1)
         }
         it.status == Status.DONE -> {
             val out = it.outSize
@@ -401,7 +416,12 @@ private fun RowState(model: AppModel, it: Item, share: (List<File>) -> Unit) {
         label = "state",
     ) { s ->
         when (s) {
-            Status.WORKING -> ProgressRing({ it.progress })
+            Status.WORKING -> Row(verticalAlignment = Alignment.CenterVertically) {
+                ProgressRing({ it.progress })
+                if (model.canStop(it)) SoftButton({ model.stop(it) }, modifier = Modifier.size(32.dp), label = "停止此项") {
+                    Icon(Icons.close, "停止此项", Modifier.size(16.dp), tint = p.bad)
+                }
+            }
             Status.DONE -> {
                 val source = remember { MutableInteractionSource() }
                 val down = rememberPress(source)

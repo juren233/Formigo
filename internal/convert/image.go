@@ -159,6 +159,9 @@ func convertImage(j *job) error {
 		img = resize(img, max(1, int(float64(b.Dx())*o.Scale+0.5)), max(1, int(float64(b.Dy())*o.Scale+0.5)))
 	}
 	j.p(0.55)
+	if l := o.ImageLimit; l != nil && l.Bytes > 0 && (j.to.ID == "jpg" || j.to.ID == "webp") {
+		return writeVia(j, func(w *os.File) error { return encodeLimited(j.ctx, w, img, j.to.ID, l) })
+	}
 	return writeVia(j, func(w *os.File) error { return encodeImage(j.ctx, w, img, j.to.ID, o) })
 }
 

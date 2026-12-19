@@ -21,6 +21,7 @@
 		96D72C0ECDCE6B2900566E89 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9D33721CCE0040DCF2377C3B /* Assets.xcassets */; };
 		97F5C9D314CEB65CB8D9CDC4 /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AD33E24C93636D9CE514FC /* AudioEngine.swift */; };
 		A568B708AE7FA59D83C60E17 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = B76D5F9C8F2B02CB129A7DD1 /* ZIPFoundation */; };
+		F17700000000000000000003 /* libwebp in Frameworks */ = {isa = PBXBuildFile; productRef = F17700000000000000000002 /* libwebp */; };
 		A5BCE9BA7A3BF03A41323285 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED424088D99321BCA3A27DC /* Components.swift */; };
 		AE4C9BE0B154D18DE35126DA /* Queue.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABE4F35363E174FC11458B60 /* Queue.swift */; };
 		B975FD2767938126955E404B /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BA5791E81F142C73F6D36F0 /* Theme.swift */; };
@@ -78,6 +79,7 @@
 				2B538CC16B03B32736A1ED6A /* Yams in Frameworks */,
 				508DA1DA9BF1FDA6668754E6 /* TOMLKit in Frameworks */,
 				A568B708AE7FA59D83C60E17 /* ZIPFoundation in Frameworks */,
+				F17700000000000000000003 /* libwebp in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -216,6 +218,7 @@
 				6BE4779BDC9A6DDD0CFB20DA /* Yams */,
 				7AAEA0F5696F5FD3FAC97B6F /* TOMLKit */,
 				B76D5F9C8F2B02CB129A7DD1 /* ZIPFoundation */,
+				F17700000000000000000002 /* libwebp */,
 			);
 			productName = Formigo;
 			productReference = DBABE9B4EC28C5A51ECB2B7E /* Formigo.app */;
@@ -245,6 +248,7 @@
 				5CD079DF60B9E0D78813C2E8 /* XCRemoteSwiftPackageReference "TOMLKit" */,
 				B83603D0D197EE6941CF8C10 /* XCRemoteSwiftPackageReference "Yams" */,
 				07C8D7FBE4891D49CF1BA7B9 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				F17700000000000000000001 /* XCRemoteSwiftPackageReference "libwebp" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = D844D924B599C910D9D34507 /* Products */;
@@ -552,6 +556,14 @@
 				minimumVersion = 0.9.19;
 			};
 		};
+		F17700000000000000000001 /* XCRemoteSwiftPackageReference "libwebp" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/SDWebImage/libwebp-Xcode";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.6.0;
+			};
+		};
 		5CD079DF60B9E0D78813C2E8 /* XCRemoteSwiftPackageReference "TOMLKit" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/LebJe/TOMLKit";
@@ -585,6 +597,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 07C8D7FBE4891D49CF1BA7B9 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
 			productName = ZIPFoundation;
+		};
+		F17700000000000000000002 /* libwebp */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F17700000000000000000001 /* XCRemoteSwiftPackageReference "libwebp" */;
+			productName = libwebp;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

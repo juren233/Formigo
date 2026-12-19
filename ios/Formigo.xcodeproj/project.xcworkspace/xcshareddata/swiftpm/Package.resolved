@@ -1,6 +1,15 @@
 {
-  "originHash" : "b67507802f726ac6c8195d1c6a2af8d48b6bcea49814b83c2bc0cad86aecfaae",
+  "originHash" : "f852f82b419f6251906a3d290f571b40ef0275f0fa089b17e557c567f924fc93",
   "pins" : [
+    {
+      "identity" : "libwebp-xcode",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/SDWebImage/libwebp-Xcode",
+      "state" : {
+        "revision" : "2b5256c29ff4e20f2a0d5ee863b62b1a22144434",
+        "version" : "1.6.0"
+      }
+    },
     {
       "identity" : "tomlkit",
       "kind" : "remoteSourceControl",

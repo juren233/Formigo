@@ -111,6 +111,7 @@ fun SettingsPage(model: AppModel) {
                     }
                 }
             }
+            item { Group("图片预设") { ImagePresets(model) } }
             item {
                 Group("转换") {
                     Row("同时转换数量") {
@@ -211,7 +212,7 @@ private fun Swatches(chosen: String, onChoose: (String) -> Unit) {
 }
 
 @Composable
-private fun SuffixField(value: String, onChange: (String) -> Unit) {
+internal fun SuffixField(value: String, onChange: (String) -> Unit) {
     val p = LocalPalette.current
     var text by remember { mutableStateOf(value) }
     BasicTextField(
